@@ -1,2 +1,65 @@
-# chess-results-index
-Read-only historical chess analytics from authorized snapshots. Independent MIT-licensed prototype; synthetic data only.
+# Chess Results Index
+
+An independent, free proof of concept for separating historical chess analytics from the live tournament-rating system.
+
+US Chess [temporarily lowered API limits in November 2026](https://new.uschess.org/news/us-chess-api-limits-lowered) because automated third-party traffic was interfering with tournament operations. Its [developer discussion](https://forum.uschess.org/t/rest-api-access-crosstables/62077) identifies tournament crosstables as an area for future API work. This project proposes a read-only query layer that can be built from an **authorized** versioned export without querying the live ratings service.
+
+This is not affiliated with or endorsed by US Chess. No US Chess records, credentials, personal data, API calls or scraped data are included. The dataset is deliberately fictional.
+
+## What it demonstrates
+
+- One source record per actual played game; dual-rated games counted once in regular and all OTB views.
+- Opponent's actual pre-event rating in that game's rating category, rather than today's rating.
+- Direct player-level win/draw/loss totals and paginated game rows; no per-section API fan-out.
+- A version and SHA-256 for each retained source export; a validated new SQLite snapshot replaces the old one atomically.
+- Read-only, indexed queries; completed snapshot imports and reads are isolated from the tournament-rating source. No network calls to the source.
+
+## Run locally
+
+Python 3.10+ and SQLite from the standard library; no dependencies or accounts.
+
+```sh
+python -m unittest discover -s tests -v
+python results_index.py build fixtures/demo.csv demo.sqlite --version demo-v1
+python results_index.py query demo.sqlite demo-a --minimum 2000 --format regular
+python results_index.py serve demo.sqlite --port 8080
+curl 'http://127.0.0.1:8080/v1/players/demo-a/results?minimum=2000&format=all'
+python benchmark.py
+```
+
+The fictional demo player has 1 regular win, 1 regular draw and 1 regular loss against opponents rated 2000 or above; across all rated OTB formats, 2 wins, 1 draw, 1 loss. Unrated opponents and an opponent rated 1999 are excluded.
+
+The REST demonstration listens only on localhost; it is not a production-ready public server. A query response includes source version/hash, game count for the imported snapshot, requested filter, result totals and stable per-snapshot pagination. It does not assert that the export covers a player's complete career. Clients should keep the returned version with paginated results and restart if it changes.
+
+## Local benchmark
+
+A deterministic synthetic run (seed 20261229) generated 100,000 fictional games and 1,000 queries, compared against an independently accumulated in-memory reference. On the development machine:
+
+| Measurement | Result |
+| --- | ---: |
+| Exact comparisons | 1,000 / 1,000 |
+| Snapshot build | 8.001 s |
+| Snapshot size | 49,659,904 bytes |
+| Median local query | 0.636 ms |
+| p95 local query | 1.945 ms |
+| Live US Chess requests | 0 |
+
+These are illustrative single-machine timings, not a load test, SLA, or claim about the full US Chess corpus. The benchmark checks query totals; unit tests exercise row identities, dual rating, threshold, pagination, validated replacement and the local HTTP route.
+
+## Proposed production flow
+
+```
+Authorized, policy-filtered export
+  -> validate source identity and snapshot version
+  -> build independent indexed snapshot
+  -> test and promote version
+  -> serve read-only historical queries (cacheable/versioned)
+```
+
+The source of truth stays with US Chess. A production implementation should agree on data scope and access policy, stable source game identities, revisions/rerates, provenance, coverage, redaction/deletion, identity handling, quota controls, authentication, metrics, load testing, and deployment/rollback. Import only completed actually played OTB games; upstream normalization must exclude online games, byes, forfeits and duplicates before producing the CSV. The import rejects duplicate IDs and duplicate event/section/round/white/black keys; it cannot establish whether distinct source keys in different events represent the same game. It does not recreate the rating algorithm or attempt to query any US Chess internal system.
+
+The included CSV schema is an illustrative contract, not an official export format. Fields: game_id, event_id, section, round, date, format (R/D/Q/B), white_id, black_id, white_pre, black_pre, result. Missing ratings are empty, and outcomes are 1-0, 0-1 or 1/2-1/2 for games actually played. Authoritative source export integration is intentionally not implemented.
+
+## Contribute
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). MIT license, no obligation for US Chess to adopt the project. The goal is to give the ratings team a small testable starting point, not to bypass their limits.

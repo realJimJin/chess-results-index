@@ -1,0 +1,7 @@
+game_id,event_id,section,round,date,format,white_id,black_id,white_pre,black_pre,result
+fictional-1,fictional-event-1,1,1,2026-01-01,D,demo-a,demo-b,1750,2000,1-0
+fictional-2,fictional-event-1,1,2,2026-01-01,R,demo-c,demo-a,2230,1750,1/2-1/2
+fictional-3,fictional-event-2,1,1,2026-02-01,B,demo-a,demo-d,1800,2100,1-0
+fictional-4,fictional-event-3,2,1,2026-03-01,Q,demo-a,demo-e,1800,1999,1-0
+fictional-5,fictional-event-3,2,2,2026-03-01,Q,demo-a,demo-f,1800,,1-0
+fictional-6,fictional-event-4,1,1,2026-04-01,R,demo-a,demo-g,1790,2400,0-1

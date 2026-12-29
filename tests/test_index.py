@@ -1,0 +1,57 @@
+import csv, hashlib, json, pathlib, sqlite3, tempfile, threading, unittest
+from urllib.request import urlopen
+from urllib.error import HTTPError
+from http.server import ThreadingHTTPServer
+import results_index as r
+FIXTURE=pathlib.Path(__file__).parents[1]/"fixtures/demo.csv"
+class IndexTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.db=pathlib.Path(self.tmp.name)/"index.sqlite"
+        self.meta=r.build(FIXTURE,self.db,"demo-v1")
+    def tearDown(self): self.tmp.cleanup()
+    def test_regular_dual_once_exact_threshold(self):
+        q=r.query(self.db,"demo-a",2000,"regular")
+        self.assertEqual(q["totals"],{"wins":1,"draws":1,"losses":1,"games":3})
+        self.assertEqual({x["game_id"] for x in q["rows"]},{"fictional-1","fictional-2","fictional-6"})
+    def test_all_modes_and_unrated_excluded(self):
+        self.assertEqual(r.query(self.db,"demo-a")["totals"],{"wins":2,"draws":1,"losses":1,"games":4})
+        self.assertEqual(r.query(self.db,"demo-a",1999,"quick")["totals"]["wins"],1)
+        self.assertEqual(r.query(self.db,"demo-a",1,"quick")["totals"]["wins"],1)
+    def test_opponent_pre_rating_is_perspective_specific(self):
+        self.assertEqual(r.query(self.db,"demo-b",2000)["totals"]["games"],0)
+        self.assertEqual(r.query(self.db,"demo-b",1750)["totals"]["losses"],1)
+    def test_pagination_and_hash(self):
+        full=r.query(self.db,"demo-a")
+        first=r.query(self.db,"demo-a",limit=2);second=r.query(self.db,"demo-a",limit=2,offset=2)
+        self.assertEqual(first["rows"]+second["rows"],full["rows"])
+        self.assertEqual(first["totals"],second["totals"])
+        self.assertEqual(full["snapshot"]["source_sha256"],hashlib.sha256(FIXTURE.read_bytes()).hexdigest())
+    def test_invalid_import_preserves_previous_snapshot(self):
+        b=self.db.read_bytes()
+        source=pathlib.Path(self.tmp.name)/"bad.csv"
+        source.write_text(FIXTURE.read_text()+FIXTURE.read_text().splitlines()[1]+"\n")
+        with self.assertRaises(sqlite3.IntegrityError): r.build(source,self.db,"bad")
+        self.assertEqual(b,self.db.read_bytes())
+        source.write_text(FIXTURE.read_text().replace("1-0","forfeit",1))
+        with self.assertRaises(ValueError): r.build(source,self.db,"bad")
+        self.assertEqual(b,self.db.read_bytes())
+    def test_validation(self):
+        for args in [("demo-a",0,"all"),("demo-a",2000,"online"),("x' OR 1=1",2000,"all")]:
+            with self.assertRaises(ValueError): r.query(self.db,*args)
+        self.assertEqual(r.query(self.db,"nonexistent")["totals"]["games"],0)
+    def test_rebuild_new_version(self):
+        r.build(FIXTURE,self.db,"demo-v2")
+        self.assertEqual(r.query(self.db,"demo-a")["snapshot"]["version"],"demo-v2")
+    def test_http_roundtrip(self):
+        with ThreadingHTTPServer(("127.0.0.1",0),r.handler(self.db)) as server:
+            t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
+            try:
+                base=f"http://127.0.0.1:{server.server_port}"
+                with urlopen(base+"/v1/players/demo-a/results?format=regular&minimum=2000",timeout=5) as res:
+                    self.assertEqual(json.load(res)["totals"]["wins"],1)
+                for path,code in [("/bad",404),("/v1/players/demo-a/results?limit=99999",400),("/v1/players/demo-a/results?minimum=2000&minimum=1000",400)]:
+                    with self.assertRaises(HTTPError) as err:urlopen(base+path,timeout=5)
+                    self.assertEqual(err.exception.code,code)
+            finally: server.shutdown();t.join()
+if __name__=="__main__": unittest.main()
