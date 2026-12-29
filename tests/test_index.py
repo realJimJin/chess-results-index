@@ -1,5 +1,6 @@
 import csv, hashlib, json, pathlib, sqlite3, tempfile, threading, unittest
 from urllib.request import urlopen
+from urllib.parse import urlencode
 from urllib.error import HTTPError
 from http.server import ThreadingHTTPServer
 import results_index as r
@@ -23,9 +24,11 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(r.query(self.db,"demo-b",1750)["totals"]["losses"],1)
     def test_pagination_and_hash(self):
         full=r.query(self.db,"demo-a")
-        first=r.query(self.db,"demo-a",limit=2);second=r.query(self.db,"demo-a",limit=2,offset=2)
+        first=r.query(self.db,"demo-a",limit=2);second=r.query(self.db,"demo-a",limit=2,offset=2,snapshot_id=first["snapshot_id"])
         self.assertEqual(first["rows"]+second["rows"],full["rows"])
         self.assertEqual(first["totals"],second["totals"])
+        self.assertEqual(first["next_offset"],2)
+        self.assertIsNone(second["next_offset"])
         self.assertEqual(full["snapshot"]["source_sha256"],hashlib.sha256(FIXTURE.read_bytes()).hexdigest())
     def test_invalid_import_preserves_previous_snapshot(self):
         b=self.db.read_bytes()
@@ -43,6 +46,42 @@ class IndexTest(unittest.TestCase):
     def test_rebuild_new_version(self):
         r.build(FIXTURE,self.db,"demo-v2")
         self.assertEqual(r.query(self.db,"demo-a")["snapshot"]["version"],"demo-v2")
+    def test_revised_export_requires_restart_not_mixed_pages(self):
+        old=r.query(self.db,"demo-a",limit=2)
+        replacement=pathlib.Path(self.tmp.name)/"rerated.csv"
+        # Fictional rerate changes an opponent below the threshold.
+        replacement.write_text(FIXTURE.read_text().replace("1750,2000,1-0","1750,1999,1-0"))
+        # Even reuse of the human version label cannot hide the changed hash.
+        r.build(replacement,self.db,"demo-v1")
+        new=r.query(self.db,"demo-a",limit=2)
+        self.assertNotEqual(old["snapshot_id"],new["snapshot_id"])
+        self.assertEqual(new["totals"]["wins"],1)
+        with self.assertRaises(r.SnapshotChanged) as err:
+            r.query(self.db,"demo-a",limit=2,offset=2,snapshot_id=old["snapshot_id"])
+        self.assertEqual(err.exception.current,new["snapshot_id"])
+        with self.assertRaises(ValueError):
+            r.query(self.db,"demo-a",offset=2)
+        with self.assertRaises(ValueError):
+            r.query(self.db,"demo-a",snapshot_id="malformed")
+        tail=r.query(self.db,"demo-a",limit=2,offset=new["next_offset"],snapshot_id=new["snapshot_id"])
+        self.assertEqual(new["rows"]+tail["rows"],r.query(self.db,"demo-a")["rows"])
+
+    def test_http_stale_snapshot_conflict(self):
+        old=r.query(self.db,"demo-a",limit=1)
+        r.build(FIXTURE,self.db,"demo-v2")
+        with ThreadingHTTPServer(("127.0.0.1",0),r.handler(self.db)) as server:
+            t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
+            try:
+                base=f"http://127.0.0.1:{server.server_port}/v1/players/demo-a/results?"
+                with self.assertRaises(HTTPError) as err:
+                    urlopen(base+urlencode({"offset":1,"snapshot":old["snapshot_id"]}),timeout=5)
+                self.assertEqual(err.exception.code,409)
+                payload=json.load(err.exception)
+                self.assertEqual(payload["restart_offset"],0)
+                self.assertNotIn("rows",payload)
+                with urlopen(base+urlencode({"snapshot":payload["snapshot_id"],"limit":1}),timeout=5) as res:
+                    self.assertEqual(json.load(res)["next_offset"],1)
+            finally: server.shutdown();t.join()
     def test_http_roundtrip(self):
         with ThreadingHTTPServer(("127.0.0.1",0),r.handler(self.db)) as server:
             t=threading.Thread(target=server.serve_forever,daemon=True);t.start()

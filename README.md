@@ -29,7 +29,7 @@ python benchmark.py
 
 The fictional demo player has 1 regular win, 1 regular draw and 1 regular loss against opponents rated 2000 or above; across all rated OTB formats, 2 wins, 1 draw, 1 loss. Unrated opponents and an opponent rated 1999 are excluded.
 
-The REST demonstration listens only on localhost; it is not a production-ready public server. A query response includes source version/hash, game count for the imported snapshot, requested filter, result totals and stable per-snapshot pagination. It does not assert that the export covers a player's complete career. Clients should keep the returned version with paginated results and restart if it changes.
+The REST demonstration listens only on localhost; it is not a production-ready public server. A query response includes source version/hash, game count for the imported snapshot, requested filter, result totals and stable per-snapshot pagination. It does not assert that the export covers a player's complete career. The response includes a content-bound `snapshot_id` (version + exact source SHA-256) and `next_offset`. All subsequent pages must include that ID. If a rerate/replacement has changed the snapshot, the API returns HTTP 409 (`snapshot_changed`) with the new ID and no rows; restart at offset 0. Missing or malformed IDs on later pages return 400. The CLI uses `--snapshot` and exits 3 on a stale snapshot. This prevents a client from combining pages and totals across revisions. A reused human version label cannot hide a changed source checksum. Clients must also retain their original player/format/threshold filters. Queries use one immutable read-only connection per request. Snapshots are atomically replaced by a single writer; multi-writer coordination, crash durability and historical-version retention remain production work.
 
 ## Local benchmark
 
@@ -44,7 +44,7 @@ A deterministic synthetic run (seed 20261229) generated 100,000 fictional games 
 | p95 local query | 1.945 ms |
 | Live US Chess requests | 0 |
 
-These are illustrative single-machine timings, not a load test, SLA, or claim about the full US Chess corpus. The benchmark checks query totals; unit tests exercise row identities, dual rating, threshold, pagination, validated replacement and the local HTTP route.
+These are illustrative single-machine timings, not a load test, SLA, or claim about the full US Chess corpus. The benchmark checks query totals; unit tests exercise row identities, dual rating, threshold, version-guarded pagination, validated replacement, and the local HTTP route.
 
 ## Proposed production flow
 
