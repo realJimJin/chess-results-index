@@ -31,6 +31,17 @@ The fictional demo player has 1 regular win, 1 regular draw and 1 regular loss a
 
 The REST demonstration listens only on localhost; it is not a production-ready public server. A query response includes source version/hash, game count for the imported snapshot, requested filter, result totals and stable per-snapshot pagination. It does not assert that the export covers a player's complete career. The response includes a content-bound `snapshot_id` (version + digest binding source bytes and any coverage manifest) and `next_offset`. All subsequent pages must include that ID. If a rerate/replacement has changed the snapshot, the API returns HTTP 409 (`snapshot_changed`) with the new ID and no rows; restart at offset 0. Missing or malformed IDs on later pages return 400. The CLI uses `--snapshot` and exits 3 on a stale snapshot. This prevents a client from combining pages and totals across revisions. A reused human version label cannot hide changed source bytes or coverage metadata. Clients must also retain their original player/format/threshold filters. Queries use one immutable read-only connection per request. Snapshots are atomically replaced by a single writer on the same filesystem. The publication integration tests verify two cases on a local Linux filesystem: an in-flight HTTP reader paused between metadata and totals while a new snapshot is published, and 100 HTTP reads from four readers racing 16 snapshot replacements. Each response must exactly match one complete version; a stale subsequent page returns 409. This is a correctness check, not a performance or cross-platform filesystem guarantee. Multi-writer coordination, crash durability and historical-version retention remain production work.
 
+## Side-by-side results
+
+Compare up to 16 distinct player IDs with one common threshold and rating category, in requested order:
+
+```sh
+python results_index.py compare demo.sqlite demo-a demo-b demo-c --minimum 2000 --format regular
+curl 'http://127.0.0.1:8080/v1/compare?players=demo-a,demo-b,demo-c&minimum=2000&format=regular'
+```
+
+Each row includes wins, draws, losses, total games, highest qualifying opponent rating in a victory (or null), and whether the player is present in the imported data. An absent player is distinguished from a present player with no matches, but neither tells us a player's complete career history. All rows and provenance come from one immutable read connection, with grouped aggregate queries instead of per-player HTTP fan-out. The optional snapshot token (CLI `--snapshot`, HTTP `snapshot`) lets clients tie a comparison to another request; a stale token returns 409 in HTTP. A shared threshold avoids contradictory comparisons based on different cutoffs. Duplicate IDs, more than 16 IDs, malformed IDs and comparison pagination parameters are rejected. The synthetic benchmark additionally checks 1,024 player-category comparison rows across 64 batches against an independent in-memory reference, including highest wins and presence.
+
 ## Coverage manifest
 
 Without a manifest, every query and build response reports `coverage_status: unknown` and `career_coverage_verified: false`. A zero-game result only means zero matching rows in the imported snapshot, not zero games in a person's career.
