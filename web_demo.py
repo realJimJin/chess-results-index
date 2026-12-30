@@ -23,6 +23,8 @@ th:first-child{text-align:left}td:first-child{text-align:left}thead th{font-size
 footer{border-top:1px solid #8886;margin-top:2rem;padding-top:1rem;font-size:.86rem}
 code{overflow-wrap:anywhere}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{font-weight:600}dd{margin:0;overflow-wrap:anywhere}
 .error{border-left-color:#c74444}small{font-weight:400}
+.scroll-hint{display:none}
+@media(max-width:600px){.scroll-hint{display:block;font-size:.85rem;margin:.2em 0 .5em}th:first-child{position:sticky;left:0;background:Canvas;z-index:1;box-shadow:1px 0 #8886}}
 """
 
 
@@ -66,7 +68,8 @@ def render(players="", minimum="2000", category="regular", result=None, error=No
         <h2 id="results-title">Results in imported snapshot</h2>
         <p class="notice"><strong>{e(statuses[coverage["coverage_status"]])}.</strong>
         Career coverage is not verified. Zero counts indicate no qualifying rows in this export, not a complete career record.</p>
-        <div class="scroll" tabindex="0" aria-label="Scrollable comparison table">
+        <p class="scroll-hint" id="scroll-hint">Swipe or scroll sideways to see highest win and record status.</p>
+        <div class="scroll" tabindex="0" aria-label="Scrollable comparison table" aria-describedby="scroll-hint">
         <table><caption>Opponents rated at least {e(result["minimum_opponent_pre_rating"])} · {e(result["format"])}</caption>
         <thead><tr><th scope="col">Player ID</th><th scope="col">Wins</th><th scope="col">Draws</th>
         <th scope="col">Losses</th><th scope="col">Games</th><th scope="col">Highest win</th><th scope="col">Record</th></tr></thead>
