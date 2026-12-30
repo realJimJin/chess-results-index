@@ -12,6 +12,7 @@ SNAPSHOT_ID = re.compile(r"[A-Za-z0-9_.-]{1,80}:[0-9a-f]{64}\Z")
 MANIFEST_FIELDS = {"source_id","coverage_status","start_date","end_date","expected_game_count"}
 MANIFEST_MAX_BYTES = 8192
 MAX_COMPARE_PLAYERS = 16
+MAX_PAGE_OFFSET = 1000000
 
 class SnapshotChanged(Exception):
     def __init__(self,current):
@@ -155,7 +156,7 @@ def readonly_uri(database):
 
 def query(database, player, minimum=2000, category="all", limit=100, offset=0, snapshot_id=None):
     identifier(player)
-    minimum=integer(minimum,1,4000); limit=integer(limit,1,1000);offset=integer(offset,0,1000000)
+    minimum=integer(minimum,1,4000); limit=integer(limit,1,1000);offset=integer(offset,0,MAX_PAGE_OFFSET)
     if category not in FORMATS: raise ValueError("unknown format")
     if snapshot_id is not None and not SNAPSHOT_ID.fullmatch(snapshot_id):
         raise ValueError("malformed snapshot id")
@@ -176,7 +177,9 @@ def query(database, player, minimum=2000, category="all", limit=100, offset=0, s
         rows=[dict(row) for row in rows]
         total=sum(totals.values())
         next_offset=offset+len(rows)
-        return {**snapshot,"next_offset":next_offset if rows and next_offset<total and next_offset<=1000000 else None,"player_id":player,"minimum_opponent_pre_rating":minimum,"format":category,
+        more_matches=bool(rows) and next_offset<total
+        continuation=next_offset if more_matches and next_offset<=MAX_PAGE_OFFSET else None
+        return {**snapshot,"next_offset":continuation,"pagination_truncated":more_matches and continuation is None,"player_id":player,"minimum_opponent_pre_rating":minimum,"format":category,
                 "totals":{"wins":totals["W"],"draws":totals["D"],"losses":totals["L"],"games":sum(totals.values())},
                 "limit":limit,"offset":offset,"rows":rows}
 
@@ -225,23 +228,28 @@ def handler(database):
             self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
             self.end_headers();self.wfile.write(body)
         def demo(self,query_string):
+            players,minimum,category="","2000","regular"
             try:
                 if not query_string:
                     return self.send_html(200,web_demo.render())
                 params=parse_qs(query_string,strict_parsing=True,keep_blank_values=True,max_num_fields=3)
+                # Preserve only unambiguous single submitted values; renderer escapes them.
+                def supplied(key,default):
+                    values=params.get(key,[])
+                    return values[0] if len(values)==1 else default
+                players=supplied("players",players)
+                minimum=supplied("minimum",minimum)
+                category=supplied("format",category)
                 if set(params)-{"players","minimum","format"} or any(len(v)!=1 for v in params.values()):
                     raise ValueError("invalid demo params")
-                players=params.get("players",[""])[0]
-                minimum=params.get("minimum",["2000"])[0]
-                category=params.get("format",["regular"])[0]
                 # The HTML form is convenience; the same API validation is authoritative.
                 ids=[p.strip() for p in players.split(",")]
                 result=compare(database,ids,minimum,category)
                 self.send_html(200,web_demo.render(players,minimum,category,result))
             except ValueError:
-                self.send_html(400,web_demo.render(error="Enter 1–16 unique IDs, a rating from 1–4000 and a supported format."))
+                self.send_html(400,web_demo.render(players,minimum,category,error="Enter 1–16 unique IDs, a rating from 1–4000 and a supported format."))
             except sqlite3.Error:
-                self.send_html(503,web_demo.render(error="Snapshot unavailable. Build an authorized local snapshot first."))
+                self.send_html(503,web_demo.render(players,minimum,category,error="Snapshot unavailable. Build an authorized local snapshot first."))
         def do_GET(self):
             # Limit the loopback demo to a literal local authority. A hostile
             # DNS name resolving to loopback must not gain access.
@@ -276,7 +284,14 @@ def main():
     s=sub.add_parser("serve");s.add_argument("database");s.add_argument("--port",type=int,default=8080)
     a=p.parse_args()
     try:
-        if a.mode=="build": print(json.dumps(build(a.source,a.output,a.version,read_manifest(a.manifest) if a.manifest else None),indent=2))
+        if a.mode=="build":
+            manifest=None
+            if a.manifest is not None:
+                if not a.manifest: raise ValueError("empty manifest path")
+                if pathlib.Path(a.manifest).resolve()==pathlib.Path(a.output).resolve():
+                    raise ValueError("manifest and output must differ")
+                manifest=read_manifest(a.manifest)
+            print(json.dumps(build(a.source,a.output,a.version,manifest),indent=2))
         elif a.mode=="query": print(json.dumps(query(a.database,a.player,a.minimum,a.format,a.limit,a.offset,a.snapshot),indent=2))
         elif a.mode=="compare": print(json.dumps(compare(a.database,a.players,a.minimum,a.format,a.snapshot),indent=2))
         else:
