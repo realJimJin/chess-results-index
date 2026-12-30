@@ -3,6 +3,7 @@ import argparse, csv, datetime as dt, hashlib, io, json, os, pathlib, re, sqlite
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, unquote
+import web_demo
 
 FIELDS = ("game_id","event_id","section","round","date","format","white_id","black_id","white_pre","black_pre","result")
 FORMATS = {"regular": ("R","D"), "quick": ("Q",), "blitz": ("B",), "all": ("R","D","Q","B")}
@@ -212,10 +213,45 @@ def handler(database):
         def send_json(self,status,value):
             body=json.dumps(value,separators=(",",":")).encode()
             self.send_response(status);self.send_header("Content-Type","application/json")
-            self.send_header("Content-Length",str(len(body)));self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(body)
+            self.send_header("Content-Length",str(len(body)));self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff");self.end_headers();self.wfile.write(body)
+        def send_html(self,status,value):
+            body=value.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type","text/html; charset=utf-8")
+            self.send_header("Content-Length",str(len(body)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Referrer-Policy","no-referrer")
+            self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+            self.end_headers();self.wfile.write(body)
+        def demo(self,query_string):
+            try:
+                if not query_string:
+                    return self.send_html(200,web_demo.render())
+                params=parse_qs(query_string,strict_parsing=True,keep_blank_values=True,max_num_fields=3)
+                if set(params)-{"players","minimum","format"} or any(len(v)!=1 for v in params.values()):
+                    raise ValueError("invalid demo params")
+                players=params.get("players",[""])[0]
+                minimum=params.get("minimum",["2000"])[0]
+                category=params.get("format",["regular"])[0]
+                # The HTML form is convenience; the same API validation is authoritative.
+                ids=[p.strip() for p in players.split(",")]
+                result=compare(database,ids,minimum,category)
+                self.send_html(200,web_demo.render(players,minimum,category,result))
+            except ValueError:
+                self.send_html(400,web_demo.render(error="Enter 1–16 unique IDs, a rating from 1–4000 and a supported format."))
+            except sqlite3.Error:
+                self.send_html(503,web_demo.render(error="Snapshot unavailable. Build an authorized local snapshot first."))
         def do_GET(self):
+            # Limit the loopback demo to a literal local authority. A hostile
+            # DNS name resolving to loopback must not gain access.
+            host=self.headers.get_all("Host",[])
+            allowed={"127.0.0.1", "localhost",f"127.0.0.1:{self.server.server_port}",f"localhost:{self.server.server_port}"}
+            if len(host)!=1 or host[0].lower() not in allowed:
+                return self.send_json(403,{"error":"local host required"})
             try:
                 u=urlsplit(self.path)
+                if u.path=="/": return self.demo(u.query)
                 m=re.fullmatch(r"/v1/players/([^/]+)/results",u.path)
                 if not m and u.path!="/v1/compare": return self.send_json(404,{"error":"unknown route"})
                 params=parse_qs(u.query,strict_parsing=True,keep_blank_values=True,max_num_fields=5)

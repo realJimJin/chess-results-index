@@ -31,6 +31,17 @@ The fictional demo player has 1 regular win, 1 regular draw and 1 regular loss a
 
 The REST demonstration listens only on localhost; it is not a production-ready public server. A query response includes source version/hash, game count for the imported snapshot, requested filter, result totals and stable per-snapshot pagination. It does not assert that the export covers a player's complete career. The response includes a content-bound `snapshot_id` (version + digest binding source bytes and any coverage manifest) and `next_offset`. All subsequent pages must include that ID. If a rerate/replacement has changed the snapshot, the API returns HTTP 409 (`snapshot_changed`) with the new ID and no rows; restart at offset 0. Missing or malformed IDs on later pages return 400. The CLI uses `--snapshot` and exits 3 on a stale snapshot. This prevents a client from combining pages and totals across revisions. A reused human version label cannot hide changed source bytes or coverage metadata. Clients must also retain their original player/format/threshold filters. Queries use one immutable read-only connection per request. Snapshots are atomically replaced by a single writer on the same filesystem. The publication integration tests verify two cases on a local Linux filesystem: an in-flight HTTP reader paused between metadata and totals while a new snapshot is published, and 100 HTTP reads from four readers racing 16 snapshot replacements. Each response must exactly match one complete version; a stale subsequent page returns 409. This is a correctness check, not a performance or cross-platform filesystem guarantee. Multi-writer coordination, crash durability and historical-version retention remain production work.
 
+## Browser demo
+
+Build the fictional snapshot, launch the local service, and open the comparison page:
+
+```sh
+python results_index.py build fixtures/demo.csv demo.sqlite --version demo-v1 --manifest fixtures/demo-manifest.json
+python results_index.py serve demo.sqlite --port 8080
+```
+
+Visit [localhost:8080](http://127.0.0.1:8080/) or [run the fictional comparison](http://127.0.0.1:8080/?players=demo-a%2Cdemo-b%2Cdemo-c&minimum=2000&format=all). The server-rendered form uses the same bounded compare function; no JavaScript, external assets, accounts or tracking. An absent player is displayed with dashes, not misleading zeros, and coverage/provenance is shown alongside results. Loopback-only server access additionally rejects non-local Host headers; the demo is not authentication, authorization or a production public service. Use only approved local data.
+
 ## Side-by-side results
 
 Compare up to 16 distinct player IDs with one common threshold and rating category, in requested order:
