@@ -62,6 +62,7 @@ class WebDemoTest(unittest.TestCase):
             page=response.read().decode()
             self.assertIn("Partial export (declared)",page)
             self.assertIn("Career coverage is not verified",page)
+            self.assertIn("Swipe or scroll sideways",page)
             self.assertIn("2026-01-01 to 2026-04-30",page)
             parser=TableParser();parser.feed(page)
             self.assertIn(["demo-a","2","1","1","4","2100","Present"],parser.rows)

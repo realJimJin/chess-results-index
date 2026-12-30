@@ -42,6 +42,12 @@ python results_index.py serve demo.sqlite --port 8080
 
 Visit [localhost:8080](http://127.0.0.1:8080/) or [run the fictional comparison](http://127.0.0.1:8080/?players=demo-a%2Cdemo-b%2Cdemo-c&minimum=2000&format=all). The server-rendered form uses the same bounded compare function; no JavaScript, external assets, accounts or tracking. An absent player is displayed with dashes, not misleading zeros, and coverage/provenance is shown alongside results. Loopback-only server access additionally rejects non-local Host headers; the demo is not authentication, authorization or a production public service. Use only approved local data.
 
+### Preview (fictional data)
+
+![Desktop screenshot of the local chess comparison dashboard using fictional demo-a, demo-e, and absent records.](docs/comparison-desktop.png)
+
+The real local browser form was exercised in headless Chromium on 1280px and 390px viewports. The example shows a 1999-rated opponent excluded at a 2000 threshold, plus a missing player represented with dashes. On mobile the table scrolls horizontally while player IDs remain visible ([mobile](docs/comparison-mobile.png), [scrolled](docs/comparison-mobile-scrolled.png)). No requests left the local service. This is a rendered demonstration of the fictional fixture, not live US Chess records.
+
 ## Side-by-side results
 
 Compare up to 16 distinct player IDs with one common threshold and rating category, in requested order:
