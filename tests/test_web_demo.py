@@ -89,3 +89,22 @@ class WebDemoTest(unittest.TestCase):
             urlopen(self.url+"/?players=demo-a",timeout=5)
         self.assertEqual(err.exception.code,503)
         self.assertIn("Snapshot unavailable",err.exception.read().decode())
+
+    def test_retryable_form_errors_retain_valid_submitted_values(self):
+        query=urlencode({"players":"demo-a,demo-b,","minimum":"1750","format":"quick"})
+        with self.assertRaises(HTTPError) as err:
+            urlopen(self.url+"/?"+query,timeout=5)
+        self.assertEqual(err.exception.code,400)
+        content=err.exception.read().decode()
+        self.assertIn('value="demo-a,demo-b,"',content)
+        self.assertIn('value="1750"',content)
+        self.assertIn('<option value="quick" selected>',content)
+        self.db.unlink()
+        query=urlencode({"players":"demo-a,demo-b","minimum":"1750","format":"quick"})
+        with self.assertRaises(HTTPError) as err:
+            urlopen(self.url+"/?"+query,timeout=5)
+        self.assertEqual(err.exception.code,503)
+        content=err.exception.read().decode()
+        self.assertIn('value="demo-a,demo-b"',content)
+        self.assertIn('value="1750"',content)
+        self.assertIn('<option value="quick" selected>',content)
