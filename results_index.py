@@ -8,6 +8,8 @@ FIELDS = ("game_id","event_id","section","round","date","format","white_id","bla
 FORMATS = {"regular": ("R","D"), "quick": ("Q",), "blitz": ("B",), "all": ("R","D","Q","B")}
 ID = re.compile(r"[A-Za-z0-9_.-]{1,80}\Z")
 SNAPSHOT_ID = re.compile(r"[A-Za-z0-9_.-]{1,80}:[0-9a-f]{64}\Z")
+MANIFEST_FIELDS = {"source_id","coverage_status","start_date","end_date","expected_game_count"}
+MANIFEST_MAX_BYTES = 8192
 
 class SnapshotChanged(Exception):
     def __init__(self,current):
@@ -44,9 +46,58 @@ def validate(row):
     if fmt not in FORMATS["all"] or res not in ("1-0","0-1","1/2-1/2"): raise ValueError("unsupported format or game result")
     return (g,e,integer(row["section"],1,100000),integer(row["round"],1,10000),date,fmt,w,b,rating(row["white_pre"]),rating(row["black_pre"]),res)
 
-def build(source, output, version):
+def canonical_date(value):
+    if not isinstance(value,str): raise ValueError("invalid coverage date")
+    date=dt.date.fromisoformat(value).isoformat()
+    if value!=date: raise ValueError("noncanonical coverage date")
+    return date
+
+def validate_manifest(value):
+    if not isinstance(value,dict) or set(value)!=MANIFEST_FIELDS:
+        raise ValueError("unexpected manifest fields")
+    identifier(value["source_id"])
+    if value["coverage_status"] not in ("partial","declared_complete_for_window"):
+        raise ValueError("invalid coverage status")
+    start=canonical_date(value["start_date"]); end=canonical_date(value["end_date"])
+    if start>end: raise ValueError("reversed coverage dates")
+    count=value["expected_game_count"]
+    if type(count) is not int or not 1<=count<=2**63-1:
+        raise ValueError("invalid manifest game count")
+    return dict(value)
+
+def read_manifest(path):
+    with pathlib.Path(path).open("rb") as f:
+        data=f.read(MANIFEST_MAX_BYTES+1)
+    if len(data)>MANIFEST_MAX_BYTES: raise ValueError("manifest too large")
+    def unique_pairs(pairs):
+        value={}
+        for key,item in pairs:
+            if key in value: raise ValueError("duplicate manifest key")
+            value[key]=item
+        return value
+    try:
+        value=json.loads(data.decode("utf-8"),object_pairs_hook=unique_pairs)
+    except RecursionError as exc:
+        raise ValueError("manifest nesting too deep") from exc
+    return validate_manifest(value)
+
+def manifest_json(value):
+    return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True)
+
+def snapshot_digest(source_sha, manifest):
+    if manifest is None: return source_sha
+    material=("chess-results-index-manifest-v1\n"+source_sha+"\n"+manifest_json(manifest)).encode("ascii")
+    return hashlib.sha256(material).hexdigest()
+
+def public_coverage(manifest):
+    if manifest is None:
+        return {"coverage_status":"unknown","career_coverage_verified":False}
+    return {**manifest,"career_coverage_verified":False}
+
+def build(source, output, version, manifest=None):
     """Publish only a new, complete snapshot; a rejected import leaves prior bytes intact."""
     identifier(version)
+    if manifest is not None: manifest=validate_manifest(manifest)
     output=pathlib.Path(output).resolve()
     source=pathlib.Path(source).resolve()
     if source==output: raise ValueError("input and output must differ")
@@ -68,16 +119,22 @@ def build(source, output, version):
             with db:
                 for line in reader:
                     g,e,s,r,d,f,w,b,wr,br,score=validate(line)
+                    if manifest is not None and not manifest["start_date"]<=d<=manifest["end_date"]:
+                        raise ValueError("game outside declared coverage window")
                     db.execute("INSERT INTO games VALUES(?,?,?,?,?,?,?,?,?,?,?)",(g,e,s,r,d,f,w,b,wr,br,score))
                     wo,bo={"1-0":("W","L"),"0-1":("L","W"),"1/2-1/2":("D","D")}[score]
                     db.executemany("INSERT INTO perspective VALUES(?,?,?,?,?,?,?,?)",[(w,g,b,br,f,wo,"W",d),(b,g,w,wr,f,bo,"B",d)])
                     count+=1
                 if not count: raise ValueError("empty snapshot")
-                db.executemany("INSERT INTO meta VALUES(?,?)",[("version",version),("source_sha256",digest.hexdigest()),("game_count",str(count)),("schema_version","1")])
+                if manifest is not None and count!=manifest["expected_game_count"]:
+                    raise ValueError("game count does not match manifest")
+                metadata=[("version",version),("source_sha256",digest.hexdigest()),("game_count",str(count)),("schema_version","1")]
+                if manifest is not None: metadata.append(("coverage_manifest",manifest_json(manifest)))
+                db.executemany("INSERT INTO meta VALUES(?,?)",metadata)
             if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok": raise ValueError("integrity check failed")
             if db.execute("SELECT count(*) FROM perspective").fetchone()[0]!=count*2: raise ValueError("perspective count mismatch")
         os.replace(temp,output)
-        return {"version":version,"game_count":count,"source_sha256":digest.hexdigest()}
+        return {"version":version,"game_count":count,"source_sha256":digest.hexdigest(),"coverage":public_coverage(manifest)}
     finally:
         if os.path.exists(temp): os.unlink(temp)
 
@@ -95,7 +152,9 @@ def query(database, player, minimum=2000, category="all", limit=100, offset=0, s
         db.row_factory=sqlite3.Row
         meta=dict(db.execute("SELECT key,value FROM meta"))
         if meta.get("schema_version")!="1": raise ValueError("unsupported snapshot")
-        current=meta["version"]+":"+meta["source_sha256"]
+        # Metadata is read from the same immutable connection as results.
+        manifest=validate_manifest(json.loads(meta["coverage_manifest"])) if "coverage_manifest" in meta else None
+        current=meta["version"]+":"+snapshot_digest(meta["source_sha256"],manifest)
         if snapshot_id is not None and snapshot_id!=current:
             raise SnapshotChanged(current)
         where=f"p.player_id=? AND p.format IN ({','.join('?' for _ in fmts)}) AND p.opponent_pre>=?"
@@ -109,7 +168,7 @@ def query(database, player, minimum=2000, category="all", limit=100, offset=0, s
         rows=[dict(row) for row in rows]
         total=sum(totals.values())
         next_offset=offset+len(rows)
-        return {"snapshot":meta,"snapshot_id":current,"next_offset":next_offset if rows and next_offset<total and next_offset<=1000000 else None,"player_id":player,"minimum_opponent_pre_rating":minimum,"format":category,
+        return {"snapshot":meta,"coverage":public_coverage(manifest),"snapshot_id":current,"next_offset":next_offset if rows and next_offset<total and next_offset<=1000000 else None,"player_id":player,"minimum_opponent_pre_rating":minimum,"format":category,
                 "totals":{"wins":totals["W"],"draws":totals["D"],"losses":totals["L"],"games":sum(totals.values())},
                 "limit":limit,"offset":offset,"rows":rows}
 
@@ -136,12 +195,12 @@ def handler(database):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest="mode",required=True)
-    b=sub.add_parser("build");b.add_argument("source");b.add_argument("output");b.add_argument("--version",required=True)
+    b=sub.add_parser("build");b.add_argument("source");b.add_argument("output");b.add_argument("--version",required=True);b.add_argument("--manifest")
     q=sub.add_parser("query");q.add_argument("database");q.add_argument("player");q.add_argument("--minimum",type=int,default=2000);q.add_argument("--format",choices=FORMATS,default="all");q.add_argument("--limit",type=int,default=100);q.add_argument("--offset",type=int,default=0);q.add_argument("--snapshot")
     s=sub.add_parser("serve");s.add_argument("database");s.add_argument("--port",type=int,default=8080)
     a=p.parse_args()
     try:
-        if a.mode=="build": print(json.dumps(build(a.source,a.output,a.version),indent=2))
+        if a.mode=="build": print(json.dumps(build(a.source,a.output,a.version,read_manifest(a.manifest) if a.manifest else None),indent=2))
         elif a.mode=="query": print(json.dumps(query(a.database,a.player,a.minimum,a.format,a.limit,a.offset,a.snapshot),indent=2))
         else:
             with ThreadingHTTPServer(("127.0.0.1",a.port),handler(a.database)) as server:
