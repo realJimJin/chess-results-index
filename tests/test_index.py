@@ -1,4 +1,4 @@
-import csv, hashlib, json, pathlib, sqlite3, tempfile, threading, unittest
+import csv, hashlib, json, pathlib, sqlite3, tempfile, threading, unittest, subprocess, sys
 from urllib.request import urlopen
 from urllib.parse import urlencode
 from urllib.error import HTTPError
@@ -22,11 +22,31 @@ class IndexTest(unittest.TestCase):
     def test_opponent_pre_rating_is_perspective_specific(self):
         self.assertEqual(r.query(self.db,"demo-b",2000)["totals"]["games"],0)
         self.assertEqual(r.query(self.db,"demo-b",1750)["totals"]["losses"],1)
+    def test_presence_distinguishes_present_zero_from_absent(self):
+        for player in ("demo-a","demo-b","missing-fictional"):
+            for minimum in (1,1999,2000,2200):
+                for category in ("all","regular","quick","blitz"):
+                    with self.subTest(player=player,minimum=minimum,category=category):
+                        q=r.query(self.db,player,minimum,category)
+                        c=r.compare(self.db,[player],minimum,category,snapshot_id=q["snapshot_id"])["players"][0]
+                        self.assertIs(q["present_in_snapshot"],player!="missing-fictional")
+                        self.assertEqual(q["present_in_snapshot"],c["present_in_snapshot"])
+                        self.assertEqual(q["totals"],c["totals"])
+        for player,expected in (("demo-b",True),("missing-fictional",False)):
+            q=r.query(self.db,player)
+            self.assertIs(q["present_in_snapshot"],expected)
+            self.assertEqual(q["totals"]["games"],0)
+            self.assertEqual(q["rows"],[])
+            cli=subprocess.run([sys.executable,"-B",str(FIXTURE.parents[1]/"results_index.py"),"query",str(self.db),player],
+                               capture_output=True,check=True,timeout=5)
+            self.assertEqual(json.loads(cli.stdout),q)
     def test_pagination_and_hash(self):
         full=r.query(self.db,"demo-a")
         first=r.query(self.db,"demo-a",limit=2);second=r.query(self.db,"demo-a",limit=2,offset=2,snapshot_id=first["snapshot_id"])
         self.assertEqual(first["rows"]+second["rows"],full["rows"])
         self.assertEqual(first["totals"],second["totals"])
+        self.assertIs(first["present_in_snapshot"],True)
+        self.assertIs(second["present_in_snapshot"],True)
         self.assertEqual(first["next_offset"],2)
         self.assertIsNone(second["next_offset"])
         self.assertEqual(full["snapshot"]["source_sha256"],hashlib.sha256(FIXTURE.read_bytes()).hexdigest())
@@ -88,7 +108,15 @@ class IndexTest(unittest.TestCase):
             try:
                 base=f"http://127.0.0.1:{server.server_port}"
                 with urlopen(base+"/v1/players/demo-a/results?format=regular&minimum=2000",timeout=5) as res:
-                    self.assertEqual(json.load(res)["totals"]["wins"],1)
+                    payload=json.load(res)
+                    self.assertEqual(payload["totals"]["wins"],1)
+                    self.assertIs(payload["present_in_snapshot"],True)
+                for player,expected in (("demo-b",True),("missing-fictional",False)):
+                    with urlopen(base+"/v1/players/"+player+"/results",timeout=5) as res:
+                        payload=json.load(res)
+                        self.assertEqual(payload,r.query(self.db,player))
+                        self.assertIs(payload["present_in_snapshot"],expected)
+                        self.assertEqual(payload["totals"]["games"],0)
                 for path,code in [("/bad",404),("/v1/players/demo-a/results?limit=99999",400),("/v1/players/demo-a/results?minimum=2000&minimum=1000",400)]:
                     with self.assertRaises(HTTPError) as err:urlopen(base+path,timeout=5)
                     self.assertEqual(err.exception.code,code)

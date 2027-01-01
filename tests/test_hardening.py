@@ -42,11 +42,16 @@ class HardeningTest(unittest.TestCase):
         manifest = self.root/"source.json"
         manifest.write_bytes(MANIFEST.read_bytes())
         before=manifest.read_bytes()
-        r = subprocess.run([sys.executable,str(ROOT/"results_index.py"),"build",
-                            str(FIXTURE),str(manifest),"--version","bad",
-                            "--manifest",str(manifest)],capture_output=True)
-        self.assertEqual(r.returncode,2)
-        self.assertEqual(manifest.read_bytes(),before)
+        nested = self.root / "nested"
+        nested.mkdir()
+        for output in (manifest, nested / ".." / manifest.name):
+            with self.subTest(output=output):
+                r = subprocess.run([sys.executable,str(ROOT/"results_index.py"),"build",
+                                    str(FIXTURE),str(output),"--version","bad",
+                                    "--manifest",str(manifest)],capture_output=True)
+                self.assertEqual(r.returncode,2)
+                self.assertIn(b"manifest and output must differ", r.stderr)
+                self.assertEqual(manifest.read_bytes(),before)
 
     def test_explicit_empty_manifest_preserves_previous_snapshot(self):
         before=self.db.read_bytes()

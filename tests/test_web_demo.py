@@ -70,6 +70,26 @@ class WebDemoTest(unittest.TestCase):
             self.assertIn(["absent","—","—","—","—","—","Not in export"],parser.rows)
             self.assertNotIn("<script",page)
 
+    def test_long_player_ids_remain_visible_and_wrappable(self):
+        # Use the maximum valid ID length. The full ID stays accessible
+        # without allowing a sticky header to obscure the rest of the table.
+        long_id = "x" * 80
+        query = urlencode({"players": long_id + ",demo-a", "minimum": 2000})
+        with urlopen(self.url + "/?" + query, timeout=5) as response:
+            page = response.read().decode()
+        parser = TableParser()
+        parser.feed(page)
+        self.assertIn([long_id, "—", "—", "—", "—", "—", "Not in export"], parser.rows)
+        self.assertIn(["demo-a", "1", "1", "1", "3", "2000", "Present"], parser.rows)
+        self.assertIn('<th scope="col"><span class="player-id">Player ID</span></th>', page)
+        self.assertIn(f'<th scope="row"><span class="player-id">{long_id}</span></th>', page)
+        self.assertIn('<th scope="row"><span class="player-id">demo-a</span></th>', page)
+        self.assertRegex(
+            page,
+            r"@media\(max-width:600px\)\{[^}]*\}\s*th:first-child\{[^}]*\}\s*"
+            r"\.player-id\{display:block;width:min\(7\.5rem,32vw\);white-space:normal;overflow-wrap:anywhere",
+        )
+
     def test_bad_input_and_host(self):
         malicious="<script>alert(1)</script>"
         with self.assertRaises(HTTPError) as err:
