@@ -166,6 +166,7 @@ def query(database, player, minimum=2000, category="all", limit=100, offset=0, s
     with closing(sqlite3.connect(readonly_uri(database),uri=True)) as db:
         db.row_factory=sqlite3.Row
         snapshot=read_snapshot(db,snapshot_id)
+        present_in_snapshot=db.execute("SELECT 1 FROM perspective WHERE player_id=? LIMIT 1",(player,)).fetchone() is not None
         where=f"p.player_id=? AND p.format IN ({','.join('?' for _ in fmts)}) AND p.opponent_pre>=?"
         args=(player,*fmts,minimum)
         totals={k:0 for k in "WDL"}
@@ -179,7 +180,7 @@ def query(database, player, minimum=2000, category="all", limit=100, offset=0, s
         next_offset=offset+len(rows)
         more_matches=bool(rows) and next_offset<total
         continuation=next_offset if more_matches and next_offset<=MAX_PAGE_OFFSET else None
-        return {**snapshot,"next_offset":continuation,"pagination_truncated":more_matches and continuation is None,"player_id":player,"minimum_opponent_pre_rating":minimum,"format":category,
+        return {**snapshot,"next_offset":continuation,"pagination_truncated":more_matches and continuation is None,"player_id":player,"present_in_snapshot":present_in_snapshot,"minimum_opponent_pre_rating":minimum,"format":category,
                 "totals":{"wins":totals["W"],"draws":totals["D"],"losses":totals["L"],"games":sum(totals.values())},
                 "limit":limit,"offset":offset,"rows":rows}
 
